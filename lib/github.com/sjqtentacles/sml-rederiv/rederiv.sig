@@ -43,7 +43,19 @@ sig
   (* Compile a textual regex into an `re`. Supported syntax:
        literals, '.' (any char), '*', '+', '?', '|', '(' ')',
        character classes '[abc]' and '[a-z]' and negation '[^...]',
-       and '\\' to escape a metacharacter.
+       '\\' to escape a metacharacter, and bounded quantifiers
+       '{m}', '{m,}', '{m,n}' applied to the preceding atom.
+
+       A bounded quantifier desugars to existing combinators:
+         r{m}    = m copies of r concatenated
+         r{m,}   = m copies of r, then  star r
+         r{m,n}  = m copies of r, then  (n-m) copies of  opt r
+       so the usual smart-constructor normalisation still applies.
+
+       A '{' that is not a well-formed quantifier (e.g. "{", "{x}",
+       "{}", "{,}") is treated as a LITERAL '{' character. A well-formed
+       but empty range with m > n (e.g. "{2,1}") raises `Syntax`.
+
      Raises `Syntax` on malformed input. *)
   val compile : string -> re
 
@@ -51,4 +63,29 @@ sig
 
   (* Convenience: compile then match. *)
   val matchStr : string -> string -> bool
+
+  (* ---- in-string search (unanchored) ---- *)
+
+  (* Leftmost-longest match: among matches starting at the earliest position,
+     return the longest. NONE if r matches nowhere in the string. *)
+  val find    : re -> string -> {start : int, len : int} option
+
+  (* All non-overlapping leftmost-longest matches, scanning left to right.
+     After a match the scan advances past its end; a zero-length match
+     advances by one so the scan always terminates. *)
+  val findAll : re -> string -> {start : int, len : int} list
+
+  (* ---- substitution (layered on find/findAll) ---- *)
+
+  (* Replace the FIRST match. The function receives the matched substring
+     and returns its replacement. If there is no match, the input is
+     returned unchanged. *)
+  val replace    : re -> (string -> string) -> string -> string
+
+  (* Replace ALL non-overlapping matches (zero-length matches are handled
+     without looping forever). *)
+  val replaceAll : re -> (string -> string) -> string -> string
+
+  (* Convenience: replace all matches with a fixed literal string. *)
+  val replaceStr : re -> string -> string -> string
 end

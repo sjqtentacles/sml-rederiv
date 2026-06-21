@@ -26,11 +26,53 @@ construction, no backtracking, no catastrophic blowup.
 literals            a b c ...
 .                   any single character
 *  +  ?             zero-or-more, one-or-more, optional
+{m} {m,} {m,n}      bounded repetition (exactly m / at least m / m to n)
 |                   alternation
 ( )                 grouping
 [abc]  [a-z]        character classes and ranges
 [^...]              negated character class
 \\c                 escape a metacharacter (e.g. \\* matches a literal *)
+```
+
+Bounded quantifiers desugar to the core combinators, so the same
+normalisation applies: `r{m}` is `m` concatenated copies of `r`, `r{m,}` is
+`m` copies followed by `r*`, and `r{m,n}` is `m` copies followed by `n-m`
+copies of `r?`. A range with `m > n` (e.g. `a{2,1}`) raises `Syntax`.
+
+A `{` that is **not** a well-formed quantifier (for example `{`, `{}`,
+`{,}`, `{x,y}`) is treated as a **literal** `{` character — `compile "a{b"`
+matches the string `"a{b"`.
+
+> **Capture groups are intentionally not supported.** `( )` is grouping only.
+> Capturing sub-matches is awkward to express under pure Brzozowski
+> derivatives (the derivative throws away the positional information a capture
+> would need), so the engine deliberately omits them.
+
+## Search and replace
+
+`matches` / `matchStr` are anchored (whole-string). For unanchored,
+**leftmost-longest** searching and substitution there are:
+
+```sml
+val re = Rederiv.compile "a+"
+
+(* find: leftmost match; among matches at the earliest start, the longest *)
+Rederiv.find re "baaab"        (* SOME {start = 1, len = 3} *)
+Rederiv.find re "bbbb"         (* NONE                      *)
+
+(* findAll: non-overlapping leftmost-longest matches, left to right.
+   A zero-length match advances by one so the scan always terminates. *)
+Rederiv.findAll re "aabbaaa"   (* [{start=0,len=2}, {start=4,len=3}] *)
+
+(* replace: substitute the FIRST match; the function gets the matched text *)
+Rederiv.replace re (fn _ => "X") "aa b aa"          (* "X b aa" *)
+
+(* replaceAll: substitute all non-overlapping matches (zero-length safe) *)
+Rederiv.replaceAll (Rederiv.compile "[0-9]+")
+                   (fn m => "<" ^ m ^ ">") "a12b345" (* "a<12>b<345>" *)
+
+(* replaceStr: convenience for a fixed literal replacement *)
+Rederiv.replaceStr re "X" "aa b aa"                  (* "X b X" *)
 ```
 
 ## Portability

@@ -91,6 +91,22 @@ struct
   fun plus r = cat (r, star r)
   fun opt r = alt (Eps, r)
 
+  (* Bounded-quantifier desugaring, built from the smart constructors so the
+     usual normalisation still applies:
+       repeatExactly r m  = r·r·...·r           (m copies; 0 -> eps)
+       repeatBounded r m n = m copies of r, then (n-m) copies of (opt r)
+       repeatAtLeast r m   = m copies of r, then star r                     *)
+  fun repeatExactly (_, 0) = Eps
+    | repeatExactly (r, m) = cat (r, repeatExactly (r, m - 1))
+
+  fun repeatBounded (r, m, n) =
+      (* n >= m guaranteed by caller *)
+      let fun opts 0 = Eps
+            | opts k = cat (opt r, opts (k - 1))
+      in cat (repeatExactly (r, m), opts (n - m)) end
+
+  fun repeatAtLeast (r, m) = cat (repeatExactly (r, m), star r)
+
   (* ---- nullable & derivative ---- *)
 
   fun nullable Empty = false
@@ -168,8 +184,61 @@ struct
                         SOME #"*" => more (star acc, j + 1)
                       | SOME #"+" => more (plus acc, j + 1)
                       | SOME #"?" => more (opt acc, j + 1)
+                      | SOME #"{" =>
+                          (case parseBrace (j + 1) of
+                               SOME (lo, hiOpt, k) =>
+                                 let val r =
+                                       case hiOpt of
+                                           NONE         => repeatAtLeast (acc, lo)
+                                         | SOME NONE     => repeatExactly (acc, lo)
+                                         | SOME (SOME hi) =>
+                                             if hi < lo
+                                             then raise Syntax
+                                                    "quantifier range {m,n} has m > n"
+                                             else repeatBounded (acc, lo, hi)
+                                 in more (r, k) end
+                             (* not a well-formed quantifier: '{' is literal *)
+                             | NONE => (acc, j))
                       | _ => (acc, j)
             in more (atom, i1) end
+
+        (* Try to parse the body of a quantifier just after a '{'. Returns
+             SOME (m, NONE,       k)   for "{m,}"   (>= m)
+             SOME (m, SOME NONE,  k)   for "{m}"    (exactly m)
+             SOME (m, SOME (SOME n), k) for "{m,n}" (between m and n)
+           where k is the index just past the closing '}'. Returns NONE when
+           the text is not a well-formed quantifier, so the caller can treat
+           the '{' as a literal character. *)
+        and parseBrace i =
+            let
+              fun digits (j, acc, seen) =
+                  case peek j of
+                      SOME c =>
+                        if Char.isDigit c
+                        then digits (j + 1,
+                                     acc * 10 + (Char.ord c - Char.ord #"0"),
+                                     true)
+                        else (j, acc, seen)
+                    | NONE => (j, acc, seen)
+              val (j1, lo, sawLo) = digits (i, 0, false)
+            in
+              if not sawLo then NONE        (* "{," "{}" "{x" ... -> literal *)
+              else case peek j1 of
+                       SOME #"}" => SOME (lo, SOME NONE, j1 + 1)   (* {m} *)
+                     | SOME #"," =>
+                         (case peek (j1 + 1) of
+                              SOME #"}" => SOME (lo, NONE, j1 + 2)  (* {m,} *)
+                            | _ =>
+                                let val (j2, hi, sawHi) = digits (j1 + 1, 0, false)
+                                in if sawHi
+                                   then (case peek j2 of
+                                             SOME #"}" =>
+                                               SOME (lo, SOME (SOME hi), j2 + 1)  (* {m,n} *)
+                                           | _ => NONE)
+                                   else NONE
+                                end)
+                     | _ => NONE
+            end
 
         and parseAtom i =
             case peek i of
@@ -225,4 +294,71 @@ struct
       end
 
   fun matchStr pat = matches (compile pat)
+
+  (* ---- in-string search (unanchored) ----
+
+     For a fixed start index i, scan the suffix s[i..) feeding one char at a
+     time through `derivative`, recording the largest length whose intermediate
+     expression is `nullable` (that prefix matched). This is leftmost-longest:
+     we report the longest match starting at i. `find` returns the first i that
+     yields any match. *)
+
+  (* Longest match length starting at i, or NONE if nothing matches there. *)
+  fun longestFrom (r, s, i) =
+      let val n = String.size s
+          fun loop (j, cur, best) =
+              let val best' = if nullable cur then SOME (j - i) else best
+              in if j >= n then best'
+                 else if cmp (cur, Empty) = EQUAL then best'  (* stuck: stop *)
+                 else loop (j + 1, derivative (String.sub (s, j), cur), best')
+              end
+      in loop (i, r, NONE) end
+
+  fun find r s =
+      let val n = String.size s
+          fun scan i =
+              if i > n then NONE
+              else case longestFrom (r, s, i) of
+                       SOME len => SOME {start = i, len = len}
+                     | NONE => scan (i + 1)
+      in scan 0 end
+
+  fun findAll r s =
+      let val n = String.size s
+          fun scan (i, acc) =
+              if i > n then List.rev acc
+              else case longestFrom (r, s, i) of
+                       SOME len =>
+                         let val span = {start = i, len = len}
+                             (* advance past match; zero-length: step by one *)
+                             val next = if len = 0 then i + 1 else i + len
+                         in scan (next, span :: acc) end
+                     | NONE => scan (i + 1, acc)
+      in scan (0, []) end
+
+  (* ---- substitution ---- *)
+
+  fun replaceAll r f s =
+      let val matches' = findAll r s
+          val n = String.size s
+          (* stitch unmatched gaps and replaced matches together *)
+          fun build (pos, [], acc) =
+                String.concat (List.rev (String.extract (s, pos, NONE) :: acc))
+            | build (pos, {start, len} :: rest, acc) =
+                let val gap = String.substring (s, pos, start - pos)
+                    val matched = String.substring (s, start, len)
+                    val rep = f matched
+                in build (start + len, rest, rep :: gap :: acc) end
+      in build (0, matches', []) end
+
+  fun replace r f s =
+      case find r s of
+          NONE => s
+        | SOME {start, len} =>
+            let val pre = String.substring (s, 0, start)
+                val matched = String.substring (s, start, len)
+                val post = String.extract (s, start + len, NONE)
+            in pre ^ f matched ^ post end
+
+  fun replaceStr r rep s = replaceAll r (fn _ => rep) s
 end
