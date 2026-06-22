@@ -1,15 +1,10 @@
-(* Dependency-free test runner for the Rederiv structure.
- * Prints one line per assertion and exits non-zero if any assertion fails. *)
+(* Tests for sml-rederiv, standardized on the shared sml-test Harness. *)
+
+structure Tests =
+struct
+  open Harness
 
 structure R = Rederiv
-
-val passed = ref 0
-val failed = ref 0
-
-fun check (name : string) (cond : bool) : unit =
-    if cond
-    then (passed := !passed + 1; print ("ok   - " ^ name ^ "\n"))
-    else (failed := !failed + 1; print ("FAIL - " ^ name ^ "\n"))
 
 fun run () =
   let
@@ -234,9 +229,6 @@ fun run () =
     val () = check "replaceStr literal replacement"
                    (R.replaceStr (R.compile "a+") "X" "aa b aa" = "X b X")
   in
-    print ("\n" ^ Int.toString (!passed) ^ " passed, "
-           ^ Int.toString (!failed) ^ " failed\n");
-    OS.Process.exit (if !failed = 0 then OS.Process.success else OS.Process.failure)
+    Harness.run ()
   end
-
-val () = run ()
+end
