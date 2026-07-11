@@ -147,6 +147,32 @@ val r' = Rederiv.derivative (#"a", r)        (* d_a(a*) = a* *)
 val ok = Rederiv.nullable r'                 (* true         *)
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+walks the derivative algebra directly, compiles a surface-syntax pattern, and
+exercises anchored matching plus unanchored search/replace (output is
+byte-identical under MLton and Poly/ML):
+
+```
+Brzozowski-derivative regex engine (sml-rederiv)
+
+  nullable(a(b|c)*d)             = false
+  nullable after derivatives "ad" = true
+
+Compiled pattern: a[bc]*d
+  matches "ad"        = true
+  matches "abccbd"    = true
+  matches "abx"       = false
+  matches "abcd"      = true
+  matchStr "a[bc]*d" "acbd"       = true
+
+Search in "xxadyyabcdzz":
+  find: start=2 len=2 -> "ad"
+  findAll: 2 match(es) at [(2,2),(6,4)]
+  replaceStr a[bc]*d -> "#": xx#yy#zz
+```
+
 ## Project layout
 
 ```
