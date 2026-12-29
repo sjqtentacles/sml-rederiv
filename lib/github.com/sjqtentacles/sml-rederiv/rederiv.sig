@@ -56,7 +56,7 @@ sig
        A '{' that is not a well-formed quantifier (e.g. "{", "{x}",
        "{}", "{,}") is treated as a LITERAL '{' character. A well-formed
        but empty range with m > n (e.g. "{2,1}") raises `Syntax`,
-       and so does a count above 65535.
+       and so does a count above 1000000.
 
      Raises `Syntax` on malformed input. *)
   val compile : string -> re

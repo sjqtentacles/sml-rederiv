@@ -17,7 +17,7 @@ struct
   datatype re =
       Empty                       (* {} : matches nothing *)
     | Eps                         (* {""} : matches the empty string *)
-    | Pred of string * (char -> bool)  (* the accepted chars, in order, and their test *)
+    | Pred of string * (char -> bool)  (* a label naming the accepted set, and its test *)
     | Alt of re * re
     | Cat of re * re
     | Star of re
@@ -25,8 +25,8 @@ struct
   exception Syntax of string
 
   (* A total order on re, used to canonicalise Alt. Predicates are ordered by
-     their label, the string of all characters they accept, so two classes
-     collapse exactly when they are the same set. *)
+     their label, which depends only on the set of characters they accept, so
+     two classes collapse exactly when they are the same set. *)
   fun tag Empty = 0 | tag Eps = 1 | tag (Pred _) = 2
     | tag (Alt _) = 3 | tag (Cat _) = 4 | tag (Star _) = 5
 
@@ -47,7 +47,27 @@ struct
   val empty = Empty
   val eps = Eps
   val allChars = List.tabulate (Char.maxOrd + 1, Char.chr)
-  fun charSet pred = Pred (String.implode (List.filter pred allChars), pred)
+
+  (* The label of a set: its character if it has just one, otherwise a bitmap of
+     8 characters to the byte, short because matching compares labels often. *)
+  fun label [c] = String.str c
+    | label cs =
+        let
+          val bits = Array.array ((Char.maxOrd + 8) div 8, 0w0 : Word8.word)
+          fun set c =
+              let val k = Char.ord c
+                  val i = k div 8
+              in Array.update (bits, i,
+                   Word8.orb (Array.sub (bits, i),
+                              Word8.<< (0w1, Word.fromInt (k mod 8))))
+              end
+          val () = List.app set cs
+        in
+          CharVector.tabulate (Array.length bits, fn i =>
+            Char.chr (Word8.toInt (Array.sub (bits, i))))
+        end
+
+  fun charSet pred = Pred (label (List.filter pred allChars), pred)
   fun chr c = Pred (String.str c, fn x => x = c)
   val anychar = charSet (fn _ => true)
 
@@ -111,7 +131,7 @@ struct
 
   (* Largest count accepted in a quantifier; each count becomes that many
      nodes, so it has to be bounded. *)
-  val maxCount = 65535
+  val maxCount = 1000000
 
   (* ---- nullable & derivative ---- *)
 

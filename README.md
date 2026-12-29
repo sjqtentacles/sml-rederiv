@@ -37,7 +37,7 @@ literals            a b c ...
 Bounded quantifiers desugar to the core combinators, so the same
 normalisation applies: `r{m}` is `m` concatenated copies of `r`, `r{m,}` is
 `m` copies followed by `r*`, and `r{m,n}` is `m` copies followed by `n-m`
-copies of `r?`. A range with `m > n` (e.g. `a{2,1}`) or a count above 65535 raises
+copies of `r?`. A range with `m > n` (e.g. `a{2,1}`) or a count above 1000000 raises
 `Syntax`.
 
 A `{` that is **not** a well-formed quantifier (for example `{`, `{}`,
