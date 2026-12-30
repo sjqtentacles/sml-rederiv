@@ -228,6 +228,60 @@ fun run () =
                    (R.replace (R.compile "z") (fn _ => "Q") "abc" = "abc")
     val () = check "replaceStr literal replacement"
                    (R.replaceStr (R.compile "a+") "X" "aa b aa" = "X b X")
+
+    (* ==== classes are identified by the characters they accept ==== *)
+    val digit = R.charSet Char.isDigit
+    val alpha = R.charSet Char.isAlpha
+    val () = check "alt of two charSets keeps the first"
+                   (R.matches (R.alt (digit, alpha)) "5")
+    val () = check "alt of two charSets keeps the second"
+                   (R.matches (R.alt (digit, alpha)) "a")
+    val () = check "alt of two charSets rejects others"
+                   (not (R.matches (R.alt (digit, alpha)) "-"))
+    val () = check "star of alt of charSets"
+                   (R.matches (R.star (R.alt (digit, alpha))) "a1b2")
+    val () = check "charSet and chr differ"
+                   (R.matches (R.alt (digit, R.chr #"x")) "x"
+                    andalso R.matches (R.alt (digit, R.chr #"x")) "7")
+    val () = check "same set, different spelling"
+                   (R.matchStr "([abc]|[a-c])*" "abcabc")
+    val () = check "anychar or literal dot matches a" (R.matchStr ".|\\." "a")
+    val () = check "literal dot or anychar matches a" (R.matchStr "\\.|." "a")
+    val () = check "a. or a\\. matches ab" (R.matchStr "a.|a\\." "ab")
+    val () = check "escaped dot alone is still literal"
+                   (R.matchStr "\\." "." andalso not (R.matchStr "\\." "a"))
+    val () = check "anychar matches chars 0 and 255"
+                   (R.matchStr ".." (String.implode [Char.chr 0, Char.chr 255]))
+
+    val () = check "one-character class equals the literal, others differ"
+                   (R.matchStr "([a]|a)b" "ab"
+                    andalso List.all (fn c => R.matches (R.alt (R.chr c, R.anychar)) "z"
+                                              andalso R.matches (R.alt (R.chr c, digit)) "7"
+                                              andalso R.matches (R.alt (R.chr c, digit)) (str c))
+                              (List.tabulate (256, Char.chr)))
+    val () = check "classes that differ in one character are kept apart"
+                   (List.all (fn c =>
+                        let val r = R.alt (R.charSet (fn x => x <> c), R.anychar)
+                            val r' = R.alt (R.anychar, R.charSet (fn x => x <> c))
+                        in R.matches r (str c) andalso R.matches r' (str c) end)
+                      (List.tabulate (256, Char.chr)))
+
+    (* ==== quantifier count bound ==== *)
+    fun tooLarge pat =
+        (ignore (R.compile pat); false)
+        handle R.Syntax "quantifier count too large" => true | _ => false
+    val () = check "a{9999999999} raises Syntax" (tooLarge "a{9999999999}")
+    val () = check "a{1000001} raises Syntax" (tooLarge "a{1000001}")
+    val () = check "a{1000001,} raises Syntax" (tooLarge "a{1000001,}")
+    val () = check "a{1,99999999999} raises Syntax" (tooLarge "a{1,99999999999}")
+    val () = check "a{70000} is accepted"
+                   (let val r = R.compile "a{70000}"
+                        fun s n = CharVector.tabulate (n, fn _ => #"a")
+                    in R.matches r (s 70000) andalso not (R.matches r (s 69999)) end)
+    val () = check "leading zeros do not count"
+                   (R.matchStr "a{00000000000002}" "aa")
+    val () = check "huge digits in a literal brace stay literal"
+                   (R.matchStr "a{99999999999x" "a{99999999999x")
   in
     Harness.run ()
   end
