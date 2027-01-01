@@ -76,6 +76,229 @@ Rederiv.replaceAll (Rederiv.compile "[0-9]+")
 Rederiv.replaceStr re "X" "aa b aa"                  (* "X b X" *)
 ```
 
+## Cost, and what to use when
+
+Matching one string is linear in its length for a fixed pattern, but four
+things are not free, and the first release of this README did not say so:
+
+- **`find`, `findAll` and the `replace` family restart the match at every
+  index**, so a pattern that reads far before failing is quadratic: `find`
+  with `a*b` over a run of `a` with no `b`. `findFrom` (below) reads the
+  string once and returns the same answer.
+- **`compile` builds `r{m,n}` as `n - m` copies of `r?` side by side**, and
+  the derivatives of that form grow quadratically in `n - m`; it also builds
+  a long literal or a long alternation by repeated appends. `compileResult`
+  (below) accepts the same syntax and builds the nested form `(r(r(r)?)?)?`
+  in one pass. That helps when `r` is a character or a class; it does not
+  help with the next point.
+- **Counted repeats inside counted repeats are expensive to match, whichever
+  function compiled them.** The derivatives of `(a{0,m}){0,m}` grow to about
+  `m^4` nodes, so this 15-character pattern with `m = 20` does not finish on
+  60 letters `a` in any reasonable time. `matches`, `find`, `findAll`,
+  `findFrom` and everything built on them have no work limit. For a pattern
+  from someone you do not trust use `compileResult`, which limits the size of
+  the expression, and then `RederivLang.matchesWithin` or `RederivDfa.build`,
+  which limit the work.
+- **The number of distinct derivatives can be exponential in the pattern.**
+  `(a|b)*a(a|b){k}` has about `2^(k+1)` of them. Matching visits only the
+  ones the input leads to; `RederivDfa.build` and the language queries of
+  `RederivLang` visit all of them, and take limits for that reason. A very
+  long alternation is also slow to match, because each derivative re-sorts it.
+
+Measured with MLton on one machine (`a*b` against 8000 `a`): `find` 1.3 s,
+`findFrom` 1 ms. `a{0,60}` against 60 `a`: 194 ms through `compile`, under
+1 ms through `compileResult`. An 8000-character literal: 172 ms to `compile`,
+under 1 ms with `compileResult`.
+
+`.` and a negated class `[^...]` match **every** character, newline included.
+In `compile` a backslash makes the next character literal whatever it is, so
+`\n` there is the letter `n`; the extended syntax below is where `\n` means a
+newline. An empty alternative or group is legal and matches the empty string
+(`a|`, `()`).
+
+When a match can be empty, `findAll`, `replaceAll`, `findAllFrom`, `count` and
+`split` all follow one rule: after a match the scan resumes at its end, or one
+character further if the match was empty. So an empty match may directly
+follow a non-empty one:
+
+```sml
+Rederiv.findAll (Rederiv.compile "a*") "bab"
+  (* [{start=0,len=0}, {start=1,len=1}, {start=2,len=0}, {start=3,len=0}] *)
+Rederiv.replaceStr (Rederiv.compile "a*") "-" "bab"     (* "-b--b-" *)
+Rederiv.split (Rederiv.compile "a*") "bab"              (* ["", "b", "", "b", ""] *)
+```
+
+## Errors as values and a size limit: `compileResult`
+
+```sml
+datatype 'a compiled = Ok of 'a | Bad of {pos : int, msg : string}
+
+Rederiv.compileResult "(ab"      (* Bad {pos = 3, msg = "missing )"} *)
+Rederiv.compileResult "a{3,2}"   (* Bad {pos = 1, msg = "quantifier range {m,n} has m > n"} *)
+Rederiv.compileResult "a|b"      (* Ok ... *)
+Rederiv.compileResult "a{1000000}{1000000}"   (* Bad {pos = 10, msg = "pattern too large"} *)
+Rederiv.compileWithin {maxNodes = 1000, extended = false} "a{600}"   (* Bad: too large *)
+```
+
+Stacked quantifiers multiply, so a 20-character pattern can ask for 10^12
+nodes. `compileResult` builds at most 5,000,000 (`a{1000000}` takes about
+2,000,000) and reports `"pattern too large"` before building more;
+`compileWithin` takes another limit. Apart from that, `compileResult s` is
+`Bad {msg, ...}` exactly when `compile s` raises `Syntax msg`, and otherwise
+`Ok` of an expression that matches the same strings. `pos` is the index in
+the pattern. `compile` itself has no size limit.
+
+## Extended syntax: `compileExt` / `compileExtResult`
+
+The extended syntax is the one above with these changes. `compile` is
+untouched, so existing patterns keep their meaning.
+
+```
+\d \w \s            digits, [A-Za-z0-9_], and space \t \n \v \f \r
+\D \W \S            their complements
+\n \t \r \f \v \0   control characters
+\xHH                the character with that two-digit hexadecimal code
+\c                  c itself when c is not a letter or digit; any other
+                    backslash-letter or backslash-digit is an error
+[...]               POSIX bracket expression: the escapes above work inside,
+                    a ] placed first is a member, [:alpha:] [:digit:] [:alnum:]
+                    [:upper:] [:lower:] [:space:] [:blank:] [:punct:] [:print:]
+                    [:graph:] [:cntrl:] [:xdigit:] name the ASCII sets, and a
+                    reversed range such as [z-a] is an error
+^ $                 errors unless escaped (reserved for anchors)
+& ~                 errors unless escaped (operators in RederivLang, below)
+```
+
+```sml
+Rederiv.matches (Rederiv.compileExt "[[:alpha:]_]\\w*") "x_1"   (* true *)
+Rederiv.compileExtResult "[z-a]" (* Bad {pos = 1, msg = "reversed range"} *)
+```
+
+Anchors are not implemented: `^` and `$` are literal characters in `compile`
+and errors in `compileExt`.
+
+## Character sets and inspection
+
+```sml
+Rederiv.charRange (#"a", #"f")          (* [a-f]; empty when reversed      *)
+Rederiv.charList "aeiou"                (* any of these                    *)
+Rederiv.notChars (Rederiv.charList "aeiou")   (* SOME of the other 251     *)
+Rederiv.classChars (Rederiv.compile "[fa-c]") (* SOME "abcf": the members  *)
+Rederiv.caseFold r                      (* ASCII letters in either case    *)
+Rederiv.reverse r                       (* the reversed strings            *)
+Rederiv.classes r                       (* derivative classes, see below   *)
+```
+
+`classes r` partitions the 256 characters into sets on which `derivative`
+gives the same result, which is what makes it possible to take one derivative
+per class instead of 256 per state.
+
+`isEmpty r` is the syntactic test (`r` is the expression `empty`);
+`RederivLang.isEmptyLang` gives the exact answer. `compare` is a total order
+(`EQUAL` implies the same language, not the reverse) and `nodeCount` counts
+nodes.
+
+## Intersection, complement and language queries: `RederivLang`
+
+`RederivLang.lang` is a second type of expression that also has intersection
+and complement. It is separate so that `re` and its matching functions do not
+pay for them; `ofRe` converts.
+
+```sml
+structure L = RederivLang
+
+(* an identifier that is not a keyword: & is intersection (tighter than |,
+   looser than concatenation), ~ the complement of the repetition after it *)
+val Rederiv.Ok ident = L.compile "[[:alpha:]_]\\w*&~(if|then|else)"
+L.matches ident "iffy"     (* true  *)
+L.matches ident "then"     (* false *)
+
+val r1 = L.ofRe (Rederiv.compile "(a|b)*")
+val r2 = L.ofRe (Rederiv.compile "(a*b*)*")
+val r3 = L.ofRe (Rederiv.compile "(ab)*")
+
+L.equiv L.standard (r1, r2)                     (* Answer true *)
+L.subset L.standard (r3, r1)                    (* Answer true *)
+L.isEmptyLang L.standard (L.inter (r3, L.ofRe (Rederiv.compile "a+")))   (* Answer true *)
+L.witness L.standard (L.inter (r1, L.compl r3)) (* Answer (SOME "a"): a shortest
+                                                   string, least in character order *)
+L.enumerate L.standard r3 6                     (* Answer ["", "ab", "abab", "ababab"] *)
+```
+
+The queries explore every distinct derivative of their arguments, which can be
+exponentially many, so each takes a limit `{maxWork}` and returns
+`Answer x` or `LimitReached`. Work is counted in steps (one node or list
+member visited), so a limit bounds both time and memory and gives the same
+outcome on every compiler. `L.standard` is `{maxWork = 10000000}`.
+
+`matchesWithin` is whole-string matching under the same kind of limit:
+
+```sml
+val r = L.ofRe (Rederiv.compile "(a{0,20}){0,20}")
+L.matchesWithin L.standard r (String.implode (List.tabulate (60, fn _ => #"a")))
+                                                (* LimitReached *)
+```
+
+`alt`, `cat`, `star`, `inter`, `compl`, `reverse`, `caseFold`, `derivative`,
+`nullable`, `findFrom`, `findAllFrom`, `compare`, `nodeCount` and `toString`
+work on `lang` as their namesakes do on `re`.
+
+## More searching
+
+```sml
+val sep = Rederiv.compileExt "\\s*,\\s*"
+val s = "alpha, beta ,gamma,,delta"
+
+Rederiv.findFrom sep (s, 7)       (* SOME {start = 11, len = 2}: first match at index 7 or later *)
+Rederiv.findAllFrom sep (s, 7)    (* every match from there on *)
+Rederiv.count sep s               (* 4 *)
+Rederiv.split sep s               (* ["alpha", "beta", "gamma", "", "delta"] *)
+Rederiv.matchPrefix (Rederiv.compile "[a-z]+") s   (* SOME 5 *)
+```
+
+`findFrom r (s, 0)` equals `find r s` and `findAllFrom r (s, 0)` equals
+`findAll r s`. `findFrom` makes one pass over the string, keeping one state
+per candidate start and dropping candidates whose states coincide.
+`findAllFrom` calls it once per match, so it is still quadratic for a pattern
+that has to read far past each match to know where it ends (`a|a*b` against a
+run of `a`). `String.concatWith sep (split r s)` equals `replaceStr r sep s`.
+
+## Printing
+
+```sml
+Rederiv.toString (Rederiv.compileExt "[[:xdigit:]]+|\\n")   (* "\\n|[0-9A-Fa-f][0-9A-Fa-f]*" *)
+Rederiv.escape "1.5*(x)"                                      (* "1\\.5\\*\\(x\\)" *)
+```
+
+`toString` writes the extended syntax in printable ASCII, and
+`compileExt (toString r)` matches exactly what `r` matches. `escape s` quotes
+every character that is special in any of the syntaxes, so `matchStr (escape s) s`
+holds for every `s`.
+
+## Automata: `RederivDfa`
+
+```sml
+structure D = RederivDfa
+
+val d = D.minimize (D.build D.standard (Rederiv.compile "(a|b)*abb"))
+D.numStates d                      (* 5 *)
+D.numClasses d                     (* 3: a, b, everything else *)
+D.matches d "babb"                 (* true *)
+D.longestPrefix d ("xabbabb", 1)   (* SOME 6 *)
+D.find d "xabb"                    (* SOME {start = 1, len = 3} *)
+D.equal (d, D.minimize (D.build D.standard (Rederiv.compile "(b|a)*a(bb)")))  (* true *)
+print (D.toDot d)                  (* Graphviz source *)
+```
+
+`build {maxStates, maxWork}` raises `TooBig` when the automaton needs more
+than `maxStates` states or more than `maxWork` steps to compute; both matter,
+since a few hundred states can each be an enormous expression. `D.standard` is
+`{maxStates = 100000, maxWork = 10000000}`. `buildLang` takes a
+`RederivLang.lang`. `minimize` (Hopcroft's partition refinement) returns the
+smallest automaton in a canonical numbering, so two minimised automata are
+`equal` exactly when their languages are. Matching is one table lookup per
+character.
+
 ## Portability
 
 Pure Standard ML using only the Basis library. Verified on:
@@ -88,7 +311,8 @@ Pure Standard ML using only the Basis library. Verified on:
 ```sh
 make test        # build + run the suite under MLton (default)
 make test-poly   # run the suite under Poly/ML
-make all-tests   # run under both
+make all-tests   # run under both, and compare their output byte for byte
+make example     # build + run examples/demo.sml
 make clean
 ```
 
@@ -152,8 +376,9 @@ val ok = Rederiv.nullable r'                 (* true         *)
 
 `make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
 walks the derivative algebra directly, compiles a surface-syntax pattern, and
-exercises anchored matching plus unanchored search/replace (output is
-byte-identical under MLton and Poly/ML):
+exercises anchored matching plus unanchored search/replace, then the extended
+syntax, the language queries and an automaton (output is byte-identical under
+MLton and Poly/ML):
 
 ```
 Brzozowski-derivative regex engine (sml-rederiv)
@@ -172,6 +397,54 @@ Search in "xxadyyabcdzz":
   find: start=2 len=2 -> "ad"
   findAll: 2 match(es) at [(2,2),(6,4)]
   replaceStr a[bc]*d -> "#": xx#yy#zz
+
+Extended pattern: [[:alpha:]_]\w*&~(if|then|else)
+  matches "iffy" = true
+  matches "then" = false
+  matches "_x1" = true
+  matches "9lives" = false
+  toString           = [A-Z_a-z][0-9A-Z_a-z]*&~(if|else|then)
+  shortest match     = ["A"]
+  compileExtResult "[z-a]" = Bad at 1: reversed range
+  compileExtResult "(ab" = Bad at 3: missing )
+  compileExtResult "\d+" = Ok
+  compileExtResult "a{1000000}{1000000}" = Bad at 10: pattern too large
+
+Language queries:
+  equiv ((a|b)*, (a*b*)*)  = true
+  subset ((ab)*, (a|b)*)   = true
+  in (a|b)* but not (ab)*  = ["a","b","aa","ba","bb"] (up to length 2)
+  enumerate (ab)* to 6     = ["","ab","abab","ababab"]
+  (a{0,20}){0,20} on 60 a  = limit reached
+  reverse of a[bc]*d on "dcba" = true
+  caseFold of a[bc]*d on "ABcD" = true
+
+Searching "alpha, beta ,gamma,,delta":
+  findFrom (s, 7)   : start=11 len=2
+  count separators  : 4
+  split             : ["alpha","beta","gamma","","delta"]
+  matchPrefix [a-z]+: 5
+
+Automaton for (a|b)*abb:
+  states = 5, character classes = 3
+  same language as another spelling = true
+  matches "babb" = true
+  too big for 3 states = true
+digraph dfa {
+  rankdir=LR;
+  node [shape=circle];
+  start [shape=point];
+  start -> 0;
+  0 -> 2 [label="a"];
+  0 -> 0 [label="b"];
+  2 -> 2 [label="a"];
+  2 -> 3 [label="b"];
+  3 -> 2 [label="a"];
+  3 -> 4 [label="b"];
+  4 [shape=doublecircle];
+  4 -> 2 [label="a"];
+  4 -> 0 [label="b"];
+}
 ```
 
 ## Project layout
@@ -180,12 +453,16 @@ Search in "xxadyyabcdzz":
 sml.pkg                                          smlpkg manifest
 Makefile                                         build + test
 lib/github.com/sjqtentacles/sml-rederiv/
-  rederiv.sig                                    the REDERIV signature
-  rederiv.sml                                    derivatives + smart constructors
+  rederiv.sig                                    signatures REDERIV, REDERIV_LANG, REDERIV_DFA
+  rederiv.sml                                    structures Rederiv, RederivLang, RederivDfa
   rederiv.mlb                                    MLB for consumers
 test/
-  test.mlb                                       test basis (MLton)
+  sources.mlb                                    test basis (MLton)
   test.sml                                       assertion suite
+  more.sml                                       tests for the later additions,
+                                                 with a reference matcher
+examples/
+  demo.sml                                       the example above
 .github/workflows/ci.yml                         CI (MLton + Poly/ML)
 ```
 

@@ -282,6 +282,8 @@ fun run () =
                    (R.matchStr "a{00000000000002}" "aa")
     val () = check "huge digits in a literal brace stay literal"
                    (R.matchStr "a{99999999999x" "a{99999999999x")
+    (* the tests for everything added later live in more.sml *)
+    val () = MoreTests.run ()
   in
     Harness.run ()
   end
